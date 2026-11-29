@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 
 import jieba
 import numpy as np
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Chunk
@@ -148,6 +148,8 @@ class BM25Index:
 # 每个知识库一个索引，惰性重建
 _bm25_cache: dict[int, BM25Index] = {}
 _bm25_dirty: set[int] = set()
+# 建索引时语料的指纹：(已确认分块数, 最大分块 id)
+_bm25_signature: dict[int, tuple[int, int]] = {}
 
 
 def invalidate_bm25(kb_id: int) -> None:
@@ -155,10 +157,35 @@ def invalidate_bm25(kb_id: int) -> None:
     _bm25_dirty.add(kb_id)
 
 
+async def _corpus_signature(session: AsyncSession, kb_id: int) -> tuple[int, int]:
+    """数一数「这个库现在有哪些已确认分块」。
+
+    COUNT + MAX(id) 是判断"语料变没变"的最便宜方式：走索引，几十微秒。
+    只看内容哈希会更准，但要把全部正文读出来算一遍，等于白建一次索引。
+    """
+    row = (
+        await session.execute(
+            select(func.count(Chunk.id), func.coalesce(func.max(Chunk.id), 0)).where(
+                Chunk.kb_id == kb_id, Chunk.is_confirmed == 1
+            )
+        )
+    ).one()
+    return int(row[0]), int(row[1])
+
+
 async def get_bm25(session: AsyncSession, kb_id: int) -> BM25Index:
-    """取（或重建）某知识库的 BM25 索引。"""
-    if kb_id not in _bm25_dirty and kb_id in _bm25_cache:
-        return _bm25_cache[kb_id]
+    """取（或重建）某知识库的 BM25 索引。
+
+    ⚠️ 为什么每次都要比一次指纹，而不是只信 ``invalidate_bm25``：
+    索引活在进程内存里，而分块表随时会被入库、重建、删除改动。只要有一个调用点
+    忘了失效，进程就会一直拿旧语料检索。服务器上实际踩过：容器启动时库里还没有
+    已确认分块，空索引被缓存住，之后文档入库也不重建，BM25 从此永远 0 条召回；
+    本机因为 uvicorn --reload 频繁重启，反而复现不出来。指纹比对让缓存能自愈。
+    """
+    signature = await _corpus_signature(session, kb_id)
+    cached = _bm25_cache.get(kb_id)
+    if cached is not None and kb_id not in _bm25_dirty and _bm25_signature.get(kb_id) == signature:
+        return cached
 
     rows = (
         await session.execute(
@@ -167,6 +194,7 @@ async def get_bm25(session: AsyncSession, kb_id: int) -> BM25Index:
     ).all()
     index = BM25Index([(row[0], row[1]) for row in rows])
     _bm25_cache[kb_id] = index
+    _bm25_signature[kb_id] = signature
     _bm25_dirty.discard(kb_id)
     logger.info("重建 BM25 索引：kb=%s，%s 块", kb_id, len(index.chunk_ids))
     return index

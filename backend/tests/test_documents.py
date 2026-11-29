@@ -13,10 +13,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.db.models import Base, Category, Document, DocumentTag, KnowledgeBase, Tag
 from app.services import documents as doc_service
+from app.services import tagging as tagging_service
 
 
 def _doc(
@@ -417,3 +419,35 @@ def test_page_size_default_is_sane() -> None:
     """默认每页 20 条，上限 100 条。"""
     assert doc_service.DEFAULT_PAGE_SIZE == 20
     assert doc_service.MAX_PAGE_SIZE == 100
+
+
+# --------------------------------------------------------------------------- #
+# 删除文档（标签不能留下来）
+# --------------------------------------------------------------------------- #
+@pytest.mark.asyncio
+async def test_delete_document_drops_tag_links(session: AsyncSession) -> None:
+    """回归：删文档必须删掉 document_tags，否则 id 复用会让新文档继承旧标签。
+
+    真实事故路径：删掉 #25 → 上传新文档，SQLite 把同一个 id（25）分给它 →
+    新文档直接带上 #25 原有的标签。DDL 里虽然写了 ON DELETE CASCADE，
+    但 `PRAGMA foreign_keys` 是按连接生效的，旧库连接上是关的，指望不上。
+    """
+    session.add(Tag(id=90, name="别继承我"))
+    await session.flush()
+    session.add(DocumentTag(document_id=25, tag_id=90))
+    await session.commit()
+
+    await doc_service.delete_document(session, 25)
+
+    left = (
+        (await session.execute(select(DocumentTag).where(DocumentTag.document_id == 25)))
+        .scalars()
+        .all()
+    )
+    assert left == [], "文档没了，标签关联也必须一起没"
+
+    # 新文档拿到被复用的 id：不能继承前任的标签
+    session.add(_doc(25, "新上传的文档.md"))
+    await session.commit()
+    mapping = await tagging_service.document_tag_map(session, [25])
+    assert mapping[25] == []

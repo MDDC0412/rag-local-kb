@@ -60,6 +60,19 @@ from app.services.tokenizer import count_tokens
 logger = logging.getLogger(__name__)
 
 
+def _invalidate_bm25(kb_id: int) -> None:
+    """分块集合变了就让 BM25 内存索引失效。
+
+    BM25 索引是**进程内缓存**，不主动失效就会一直拿旧语料检索。
+    服务器上踩过的现象：进程刚起来时库里还没有已确认分块，索引被建成空的缓存住，
+    之后文档入库也不重建，于是 BM25 永远召回 0 条 —— 本机因为 --reload 频繁重启，
+    缓存被反复重建，反而看不出问题。函数内 import 避免模块级循环依赖。
+    """
+    from app.services.retrieval import invalidate_bm25
+
+    invalidate_bm25(kb_id)
+
+
 # --------------------------------------------------------------------------- #
 # 上传
 # --------------------------------------------------------------------------- #
@@ -448,6 +461,7 @@ async def save_drafts(session: AsyncSession, document_id: int, drafts: list[Chun
     if doc.status in ("uploaded", "parsing"):
         doc.status = "parsed"
     await session.commit()
+    _invalidate_bm25(doc.kb_id)
     return len(drafts)
 
 
@@ -631,6 +645,7 @@ async def index_document(
     doc.error_msg = ""
     doc.indexed_at = func.now()
     await session.commit()
+    _invalidate_bm25(doc.kb_id)
     logger.info("文档 #%s 入库完成，%s 块", document_id, len(items))
     return len(items)
 
@@ -657,6 +672,7 @@ async def reset_document_index(session: AsyncSession, document_id: int) -> int:
     await session.commit()
 
     indexing.delete_document_vectors(document_id)
+    _invalidate_bm25(doc.kb_id)
     logger.info("文档 #%s 已重置索引，%s 块待重建", document_id, result.rowcount or 0)
     return result.rowcount or 0
 
@@ -814,13 +830,22 @@ async def get_document(session: AsyncSession, document_id: int) -> Document:
 
 
 async def delete_document(session: AsyncSession, document_id: int) -> None:
-    """删除文档：向量、分块、解析页、物理文件、记录，五处都要清。"""
+    """删除文档：向量、分块、解析页、标签关联、物理文件、记录，六处都要清。
+
+    ⚠️ 标签关联必须显式删，不能指望外键级联：
+    SQLite 的 `PRAGMA foreign_keys` 是**按连接**生效的，旧库连接上它是关的，
+    `ON DELETE CASCADE` 根本不会触发；而 ORM 侧 `Document` 也没有配 `tags` 关系。
+    漏删的 document_tags 会留下来，等 SQLite 把删掉的 id 复用给下一篇新文档时，
+    新文档就"继承"了前任的标签 —— 这是实际发生过的 bug，别再删掉这段。
+    """
     doc = await get_document(session, document_id)
+    kb_id = doc.kb_id
 
     indexing.delete_document_vectors(document_id)
 
     await session.execute(delete(Chunk).where(Chunk.document_id == document_id))
     await session.execute(delete(DocumentPage).where(DocumentPage.document_id == document_id))
+    await session.execute(delete(DocumentTag).where(DocumentTag.document_id == document_id))
     stored = Path(doc.stored_path)
     try:
         stored.unlink(missing_ok=True)
@@ -829,7 +854,8 @@ async def delete_document(session: AsyncSession, document_id: int) -> None:
 
     await session.delete(doc)
     await session.commit()
-    logger.info("已删除文档 #%s", document_id)
+    _invalidate_bm25(kb_id)
+    logger.info("已删除文档 #%s（含标签关联）", document_id)
 
 
 async def document_stats(session: AsyncSession, kb_id: int) -> dict[str, int]:
