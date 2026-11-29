@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from ipaddress import IPv4Network, IPv6Network, ip_network
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -57,6 +58,26 @@ class Settings(BaseSettings):
     turnstile_hostnames: str = "rag.honmoon.top,localhost,127.0.0.1"
     # 验证通过后的有效期（秒），默认 12 小时
     turnstile_gate_ttl: int = 43200
+    # 内网直通：来源 IP 落在这些网段里时跳过验证（逗号分隔的 CIDR）。
+    # 用 192.168.x.x:端口 访问时必须配，因为 Turnstile 的 hostname 只接受域名、不收 IP。
+    # 例如：192.168.2.0/24,127.0.0.1/32
+    # 默认空 = 不做任何直通（fail closed）。别把 172.16.0.0/12 随手写进来：
+    # Docker 网桥就在这个段里，若代理改写了源地址，等于对所有人放行。
+    turnstile_trust_cidrs: str = ""
+
+    @property
+    def turnstile_trust_networks(self) -> list[IPv4Network | IPv6Network]:
+        """解析内网直通网段；写错的条目直接忽略（宁严勿松）。"""
+        networks: list[IPv4Network | IPv6Network] = []
+        for item in self.turnstile_trust_cidrs.split(","):
+            text = item.strip()
+            if not text:
+                continue
+            try:
+                networks.append(ip_network(text, strict=False))
+            except ValueError:
+                continue
+        return networks
 
     @property
     def turnstile_host_list(self) -> list[str]:

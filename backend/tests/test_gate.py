@@ -33,6 +33,7 @@ def settings_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "turnstile_secret", "test-secret")
     monkeypatch.setattr(settings, "turnstile_hostnames", "rag.example.com,localhost")
     monkeypatch.setattr(settings, "turnstile_gate_ttl", 43200)
+    monkeypatch.setattr(settings, "turnstile_trust_cidrs", "")
 
 
 def _success_payload(**overrides: Any) -> dict[str, Any]:
@@ -238,10 +239,19 @@ async def test_siteverify_non_json_5xx_is_service_failure(
 # --------------------------------------------------------------------------- #
 # require_gate 依赖
 # --------------------------------------------------------------------------- #
-def _request_with_cookie(cookie: str | None = None) -> Request:
+def _request_with_cookie(
+    cookie: str | None = None,
+    *,
+    real_ip: str | None = None,
+    forwarded_for: str | None = None,
+) -> Request:
     headers: list[tuple[bytes, bytes]] = []
     if cookie is not None:
         headers.append((b"cookie", f"{COOKIE_NAME}={cookie}".encode()))
+    if real_ip is not None:
+        headers.append((b"x-real-ip", real_ip.encode()))
+    if forwarded_for is not None:
+        headers.append((b"x-forwarded-for", forwarded_for.encode()))
     scope = {
         "type": "http",
         "http_version": "1.1",
@@ -289,6 +299,89 @@ async def test_require_gate_misconfigured_hosts(monkeypatch: pytest.MonkeyPatch)
         await gate_api.require_gate(_request_with_cookie())
     assert caught.value.code == GATE_MISCONFIGURED
     assert "TURNSTILE_HOSTNAMES" in caught.value.message
+
+
+# --------------------------------------------------------------------------- #
+# 内网直通（用 192.168.x.x 访问时 Turnstile 出不了 token，只能按来源网段放行）
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(
+    ("ip", "cidrs", "expected"),
+    [
+        ("192.168.2.50", ["192.168.2.0/24"], True),
+        ("192.168.2.10", ["192.168.2.0/24", "127.0.0.1/32"], True),
+        ("127.0.0.1", ["192.168.2.0/24", "127.0.0.1/32"], True),
+        ("::1", ["::1/128"], True),
+        ("::ffff:192.168.2.50", ["192.168.2.0/24"], True),
+        ("192.168.3.50", ["192.168.2.0/24"], False),
+        ("8.8.8.8", ["192.168.2.0/24"], False),
+        ("not-an-ip", ["192.168.2.0/24"], False),
+        ("", ["192.168.2.0/24"], False),
+        ("192.168.2.50", [], False),
+    ],
+)
+def test_ip_in_networks(ip: str, cidrs: list[str], expected: bool) -> None:
+    from ipaddress import ip_network
+
+    networks = [ip_network(cidr) for cidr in cidrs]
+    assert turnstile.ip_in_networks(ip, networks) is expected
+
+
+def test_trust_cidrs_parsing_ignores_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """写错的 CIDR 忽略，不能因为一行笔误把 gate 弄挂。"""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "turnstile_trust_cidrs", "192.168.2.0/24, 127.0.0.1/32, 不是网段")
+    assert [str(net) for net in settings.turnstile_trust_networks] == [
+        "192.168.2.0/24",
+        "127.0.0.1/32",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_require_gate_trusts_configured_cidr(
+    settings_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "turnstile_trust_cidrs", "192.168.2.0/24")
+    await gate_api.require_gate(_request_with_cookie(real_ip="192.168.2.50"))
+
+
+@pytest.mark.asyncio
+async def test_require_gate_blocks_by_default(settings_on: None) -> None:
+    """默认没有直通网段：内网 IP 也要验证。"""
+    with pytest.raises(AppError) as caught:
+        await gate_api.require_gate(_request_with_cookie(real_ip="192.168.2.50"))
+    assert caught.value.code == GATE_REQUIRED
+
+
+@pytest.mark.asyncio
+async def test_require_gate_still_blocks_public_ip(
+    settings_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "turnstile_trust_cidrs", "192.168.2.0/24")
+    with pytest.raises(AppError) as caught:
+        await gate_api.require_gate(_request_with_cookie(real_ip="8.8.8.8"))
+    assert caught.value.code == GATE_REQUIRED
+
+
+def test_client_ip_prefers_x_real_ip() -> None:
+    """X-Real-IP 是自家 nginx 覆盖写的；X-Forwarded-For 客户端可以伪造。"""
+    request = _request_with_cookie(real_ip="192.168.1.7", forwarded_for="8.8.8.8")
+    assert gate_api.client_ip(request) == "192.168.1.7"
+
+
+def test_status_marks_lan_verified_when_trusted(
+    settings_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """配置了直通网段时，前端拿到的就是 verified=true，不会渲染 widget。"""
+    monkeypatch.setattr(get_settings(), "turnstile_trust_cidrs", "192.168.2.0/24")
+    body = _client().get("/api/gate/status", headers={"X-Real-IP": "192.168.2.50"}).json()
+    assert body["enabled"] is True
+    assert body["verified"] is True
+
+
+def test_status_requires_verification_for_public_ip(settings_on: None) -> None:
+    body = _client().get("/api/gate/status", headers={"X-Real-IP": "8.8.8.8"}).json()
+    assert body["enabled"] is True
+    assert body["verified"] is False
 
 
 # --------------------------------------------------------------------------- #

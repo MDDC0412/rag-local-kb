@@ -21,6 +21,8 @@ import hashlib
 import hmac
 import logging
 import time
+from collections.abc import Iterable
+from ipaddress import IPv4Network, IPv6Network, ip_address
 from typing import Any
 
 from app.config import get_settings
@@ -65,6 +67,26 @@ def expected_hosts() -> list[str]:
 def gate_ttl() -> int:
     """会话有效期（秒）。"""
     return max(60, int(get_settings().turnstile_gate_ttl))
+
+
+def ip_in_networks(value: str, networks: Iterable[IPv4Network | IPv6Network]) -> bool:
+    """判断客户端 IP 是否落在直通网段里。
+
+    只用于「内网直通」开关：解析失败一律返回 False（按公网处理，宁严勿松）。
+    IPv4-mapped IPv6（``::ffff:192.168.1.5``）先还原成 IPv4 再比较，
+    否则会得出"不在网段里"的错误结论。
+    """
+    text = (value or "").strip()
+    if not text:
+        return False
+    try:
+        addr = ip_address(text)
+    except ValueError:
+        return False
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        addr = mapped
+    return any(addr in network for network in networks)
 
 
 # --------------------------------------------------------------------------- #

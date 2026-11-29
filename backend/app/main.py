@@ -49,6 +49,11 @@ async def lifespan(app: FastAPI):
         logger.info(
             "人机验证已启用：允许的域名 %s", ", ".join(settings.turnstile_host_list) or "（空）"
         )
+        if settings.turnstile_trust_networks:
+            logger.warning(
+                "内网直通已启用：来源 IP 落在 %s 的请求跳过验证（公网来源仍然验证）",
+                ", ".join(str(network) for network in settings.turnstile_trust_networks),
+            )
     else:
         logger.warning(
             "人机验证未启用（TURNSTILE_SECRET 为空）：所有接口不做进站校验。"

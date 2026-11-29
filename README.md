@@ -250,6 +250,23 @@ docker compose up -d
 | `TURNSTILE_SECRET` | Turnstile 密钥；**留空则不启用进站验证**，部署到公网前必须填 |
 | `TURNSTILE_HOSTNAMES` | 允许的前端 hostname，逗号分隔；只写域名，不带协议/端口 |
 | `TURNSTILE_GATE_TTL` | 验证通过后的有效期（秒），默认 43200（12 小时） |
+| `TURNSTILE_TRUST_CIDRS` | 内网直通网段（CIDR，逗号分隔）；命中的来源 IP 跳过验证 |
+
+### 内网 IP 访问（Turnstile 不支持 IP 作为 hostname）
+
+用 `http://192.168.x.x:8090` 访问时 widget 会报「无法连接到网站」——
+Turnstile 的 Hostname Management 只接受 FQDN，IP 加不进去，端口和协议也不合法。
+
+要让内网设备直接进入，在部署目录 `.env` 里把局域网段加进直通列表：
+
+```ini
+# 按自己的网段改；本机访问再加 127.0.0.1/32
+TURNSTILE_TRUST_CIDRS=192.168.2.0/24,127.0.0.1/32
+```
+
+后端看到来源 IP 命中这些网段就跳过验证；从公网端口映射进来的请求源 IP 是公网地址，
+仍然要验证。**不要把 `172.16.0.0/12` 写进去**：Docker 网桥就在这个段里，
+一旦代理改写了源地址，等于对所有人放行。
 
 ### 进站人机验证（Turnstile）
 

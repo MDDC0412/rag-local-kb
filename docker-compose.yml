@@ -36,6 +36,8 @@ services:
       # 只写域名，不带协议/端口；生产环境不要包含 localhost / 127.0.0.1
       TURNSTILE_HOSTNAMES: ${TURNSTILE_HOSTNAMES:-rag.honmoon.top}
       TURNSTILE_GATE_TTL: ${TURNSTILE_GATE_TTL:-43200}
+      # 内网直通：想让内网 IP 直接访问就填网段，如 192.168.2.0/24,127.0.0.1/32
+      TURNSTILE_TRUST_CIDRS: ${TURNSTILE_TRUST_CIDRS:-}
     volumes:
       - ./data:/data
     healthcheck:

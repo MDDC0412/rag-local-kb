@@ -46,11 +46,29 @@ class GateVerifyOut(BaseModel):
 
 
 def client_ip(request: Request) -> str:
-    """取真实客户端 IP（nginx 会写 X-Forwarded-For），只用于 siteverify 的风控参考。"""
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    """取真实客户端 IP（nginx 会覆盖写 X-Real-IP），只用于风控与内网判断。
+
+    为什么不优先用 X-Forwarded-For：那是客户端可以自己带的头，nginx 只是往后追加。
+    X-Real-IP 由我们的 nginx 用 ``$remote_addr`` **覆盖**写入，才是"连到 nginx 的那一跳"。
+    """
+    real = request.headers.get("x-real-ip", "").strip()
+    if real:
+        return real
     return request.client.host if request.client else ""
+
+
+def lan_bypass(request: Request) -> bool:
+    """内网直通：来源 IP 命中 ``TURNSTILE_TRUST_CIDRS`` 时跳过验证。
+
+    这是给"局域网 IP 直接访问"准备的：Turnstile 的 hostname 只接受域名，
+    用 192.168.x.x:端口 访问时 widget 根本加载不出来。网段默认是空的（fail closed），
+    需要时显式配置；公网来源的 IP 不在网段里，仍然要验证。
+    """
+    settings = get_settings()
+    networks = settings.turnstile_trust_networks
+    if not networks:
+        return False
+    return turnstile.ip_in_networks(client_ip(request), networks)
 
 
 def _is_https(request: Request) -> bool:
@@ -79,6 +97,8 @@ async def require_gate(request: Request) -> None:
         )
     if turnstile.session_valid(request.cookies.get(COOKIE_NAME), settings.turnstile_secret.strip()):
         return
+    if lan_bypass(request):
+        return
     raise AppError(
         GATE_REQUIRED,
         "请先完成人机验证：刷新页面完成验证后即可继续使用",
@@ -102,7 +122,7 @@ async def gate_status(request: Request) -> JSONResponse:
             )
             verified = False
         else:
-            verified = turnstile.session_valid(
+            verified = lan_bypass(request) or turnstile.session_valid(
                 request.cookies.get(COOKIE_NAME), settings.turnstile_secret.strip()
             )
 
