@@ -10,6 +10,7 @@ import {
 } from '@/api/chat'
 import { renderMarkdown } from '@/api/markdown'
 import { useChatStore } from '@/stores/chat'
+import { formatDuration } from '@/utils/format'
 import TracePanel from '@/components/TracePanel.vue'
 
 /**
@@ -240,7 +241,7 @@ onMounted(async () => {
           <div class="msg-head">
             <span class="who">{{ msg.role === 'user' ? '我' : '助手' }}</span>
             <span class="meta">{{ timeOf(msg.created_at) }}</span>
-            <span v-if="msg.latency_ms" class="meta">{{ (msg.latency_ms / 1000).toFixed(1) }}s</span>
+            <span v-if="msg.latency_ms" class="meta">{{ formatDuration(msg.latency_ms) }}</span>
             <span v-if="msg.token_usage" class="meta">{{ msg.token_usage }} tok</span>
           </div>
 

@@ -21,12 +21,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import NOT_FOUND, AppError
+from app.core.timeutil import format_elapsed
 from app.db.models import Conversation, Message, PromptTemplate
 from app.db.session import SessionLocal
 from app.graph.build import build_graph
 from app.graph.nodes import build_messages, debug_to_dict, dumps, extract_citations, step
 from app.graph.state import RagState
-from app.providers.llm import build_chat_model
+from app.providers.llm import build_chat_model, describe_model_error
 from app.schemas.chat import ChatOptions
 from app.services import tools
 
@@ -229,14 +230,16 @@ async def _run_tool_rounds(
         try:
             response = await model.ainvoke(working)
         except Exception as exc:
-            # 工具轮失败不该让整个问答失败：退回到「不调工具」直接生成
-            logger.warning("工具轮询失败，跳过工具直接生成：%s", exc)
+            # 工具轮失败不该让整个问答失败：退回到「不调工具」直接生成。
+            # 但失败原因要如实写进轨迹，否则用户只会看到莫名其妙少了工具这一步。
+            reason = describe_model_error(exc, llm_spec)
+            logger.warning("工具轮询失败，跳过工具直接生成：%s", reason)
             steps.append(
                 step(
                     "tool",
                     "工具调用",
                     "failed",
-                    f"跳过（{type(exc).__name__}），直接用模型自身能力回答",
+                    f"模型这一次没连上，已跳过工具直接回答（{reason}）",
                     int((time.perf_counter() - started) * 1000),
                 )
             )
@@ -358,6 +361,31 @@ def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {dumps(data)}\n\n"
 
 
+def internal_error_message(exc: Exception) -> str:
+    """把「没被 AppError 包住的异常」也说清楚是哪一环出的问题。
+
+    为什么要分类：以前这里统一回「服务内部错误：ReadTimeout」，用户完全没法判断
+    是自己网络的问题、后端挂了、还是供应商抽风 —— 只能反复重试碰运气。
+    """
+    name = type(exc).__name__
+    module = type(exc).__module__ or ""
+    text = str(exc).strip().replace("\n", " ")[:160] or "无详细报错"
+
+    if module.startswith(("openai", "httpx", "httpcore")):
+        return describe_model_error(exc)
+    if module.startswith("sqlalchemy"):
+        return (
+            f"本地数据库读写失败（{name}）：{text}。"
+            "请检查磁盘是否已满、data/app.db 是否可写；这是本机问题，与模型供应商无关"
+        )
+    if module.startswith("chromadb"):
+        return f"向量库出错（{name}）：{text}。可到文档页对该文档重建索引后再试"
+    return (
+        f"后端处理这次提问时中断（{name}）：{text}。"
+        "这不是网络或供应商提示，请把这句话发给维护者，或查看 data/logs/app.log"
+    )
+
+
 async def stream_chat(
     *,
     conversation_id: int,
@@ -390,7 +418,7 @@ async def stream_chat(
             logger.exception("流式问答异常")
             yield _sse(
                 "error",
-                {"code": "INTERNAL_ERROR", "message": f"服务内部错误：{type(exc).__name__}"},
+                {"code": "INTERNAL_ERROR", "message": internal_error_message(exc)},
             )
 
 
@@ -586,7 +614,7 @@ async def _stream_impl(
             logger.exception("生成失败")
             raise AppError(
                 "GENERATION_FAILED",
-                f"模型生成失败：{type(exc).__name__}，请检查对话模型是否可用",
+                f"生成回答失败：{describe_model_error(exc, llm_spec)}",
             ) from exc
         gen_elapsed = int((time.perf_counter() - gen_started) * 1000)
 
@@ -596,7 +624,7 @@ async def _stream_impl(
         "name": "generate",
         "label": "模型生成",
         "status": "done",
-        "detail": f"首字 {first_token_ms}ms · 共 {len(answer)} 字",
+        "detail": f"首字 {format_elapsed(first_token_ms)} · 共 {len(answer)} 字",
         "elapsed_ms": gen_elapsed,
     }
     # 这一步在图之外（要推 SSE），也必须并入 all_steps，

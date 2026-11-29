@@ -3,6 +3,8 @@
 
 import { computed } from 'vue'
 
+import { formatDuration } from '../utils/format'
+
 export interface TraceStep {
   name: string
   label: string
@@ -89,7 +91,7 @@ const dotClass = (name: string) => {
     <header class="trace-head">
       <span class="section-title">执行过程</span>
       <div class="trace-head-right">
-        <span v-if="steps.length" class="trace-total">{{ totalMs }}ms</span>
+        <span v-if="steps.length" class="trace-total">{{ formatDuration(totalMs) }}</span>
         <button class="collapse-btn" title="收起面板" @click="emit('collapse')">—</button>
       </div>
     </header>
@@ -109,7 +111,7 @@ const dotClass = (name: string) => {
               :key="item.name + index"
               class="trace-time"
             >
-              {{ record.elapsed_ms }}ms
+              {{ formatDuration(record.elapsed_ms) }}
             </span>
           </div>
           <p

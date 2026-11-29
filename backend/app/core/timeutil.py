@@ -44,6 +44,18 @@ def _serialize(value: Any) -> Any:
     return to_iso_z(value)
 
 
+def format_elapsed(ms: float | int | None) -> str:
+    """把毫秒数排成给人看的耗时：不足 1 秒用 ms，达到 1 秒改用 s（最多两位小数）。
+
+    例：``980`` → ``980ms``，``1000`` → ``1s``，``11024`` → ``11.02s``。
+    只用于展示文案，不参与任何计算。
+    """
+    value = max(0, round(float(ms or 0)))
+    if value < 1000:
+        return f"{value}ms"
+    return f"{value / 1000:.2f}".rstrip("0").rstrip(".") + "s"
+
+
 # 给 schema 用的类型别名：读时接受 datetime，写时输出带 Z 的字符串
 UTCDateTime = Annotated[datetime, PlainSerializer(_serialize, return_type=str)]
 UTCDateTimeOptional = Annotated[

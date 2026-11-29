@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import PROVIDER_NOT_FOUND, AppError
 from app.db.models import ProviderConfig
 from app.providers.base import ProviderSpec
-from app.providers.llm import build_chat_model, invoke_prompt
+from app.providers.llm import build_chat_model, describe_model_error, invoke_prompt
 from app.providers.registry import resolve_spec
 from app.services.parsing import PageText, ParseResult, parse_document
 
@@ -86,6 +86,7 @@ async def parse_with_llm(
 
     result = ParseResult(mode="llm")
     failed = 0
+    first_error = ""
 
     for page in local.pages:
         if not page.text.strip():
@@ -101,11 +102,15 @@ async def parse_with_llm(
             result.pages.append(PageText(page_no=page.page_no, text=cleaned))
         except Exception as exc:
             failed += 1
+            if not first_error:
+                # 只留第一条原因就够了：同一批页面失败通常是同一个根因
+                first_error = describe_model_error(exc, spec)
             logger.warning("LLM 解析第 %s 页失败：%s", page.page_no, exc)
             result.pages.append(page)
 
     if failed:
-        result.warnings.append(f"有 {failed} 页智能解析失败，已保留原始文本。")
+        reason = f"（原因：{first_error}）" if first_error else ""
+        result.warnings.append(f"有 {failed} 页智能解析失败，已保留原始文本{reason}。")
     if result.char_count == 0:
         raise AppError("LLM_PARSE_EMPTY", "智能解析没有产出内容，请改用本地解析", status_code=400)
     return result

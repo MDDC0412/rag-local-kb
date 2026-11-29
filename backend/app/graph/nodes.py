@@ -15,7 +15,7 @@ import time
 
 from app.graph.state import RagState
 from app.providers.base import ProviderSpec, embed_texts
-from app.providers.llm import invoke_prompt
+from app.providers.llm import describe_model_error, invoke_prompt
 from app.services.retrieval import (
     RetrievalOptions,
     apply_rerank,
@@ -129,7 +129,12 @@ async def rewrite_node(state: RagState, *, chat_model=None) -> RagState:
             logger.warning("HyDE 失败，回退原问题：%s", exc)
             steps = _append_step(
                 state,
-                step("rewrite", "HyDE 假设答案", "failed", f"失败，已回退原问题：{exc}"),
+                step(
+                    "rewrite",
+                    "HyDE 假设答案",
+                    "failed",
+                    f"失败，已回退原问题：{describe_model_error(exc)}",
+                ),
             )
             return {
                 "rewritten": question,
@@ -161,7 +166,9 @@ async def rewrite_node(state: RagState, *, chat_model=None) -> RagState:
         logger.warning("查询改写失败，回退原问题：%s", exc)
         steps = _append_step(
             state,
-            step("rewrite", "追问改写", "failed", f"失败，已回退原问题：{exc}"),
+            step(
+                "rewrite", "追问改写", "failed", f"失败，已回退原问题：{describe_model_error(exc)}"
+            ),
         )
         return {"rewritten": question, "steps": steps, "last_step": steps[-1] if steps else None}
 

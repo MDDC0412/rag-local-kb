@@ -7,9 +7,29 @@
 
 from __future__ import annotations
 
+import httpx
+import openai
 import pytest
 
 from app.core import errors
+from app.providers.base import ProviderSpec
+from app.providers.llm import describe_model_error
+
+_SPEC = ProviderSpec(
+    kind="llm",
+    name="测试网关",
+    base_url="http://example.invalid/v1",
+    api_key="sk-should-never-appear",
+    model="test-model",
+    protocol="openai",
+)
+
+
+def _status_error(cls, code: int, body: dict) -> Exception:
+    """造一个带 HTTP 响应的 OpenAI SDK 异常。"""
+    request = httpx.Request("POST", "http://example.invalid/v1/chat/completions")
+    response = httpx.Response(code, request=request, json=body)
+    return cls(str(body), response=response, body=body)
 
 
 @pytest.mark.parametrize(
@@ -90,3 +110,78 @@ def test_no_message_leaks_secrets_placeholder() -> None:
     for message in errors.MESSAGES.values():
         assert "sk-" not in message
         assert "Bearer" not in message
+
+
+# --------------------------------------------------------------------------- #
+# 模型调用失败：要说清是哪一环（网络 / 密钥 / 限流 / 供应商 / 格式）
+# --------------------------------------------------------------------------- #
+def test_auth_error_points_at_api_key() -> None:
+    """401 要指出是密钥问题，并说清去哪改。"""
+    exc = _status_error(openai.AuthenticationError, 401, {"message": "invalid api key"})
+    message = describe_model_error(exc, _SPEC)
+
+    assert "鉴权" in message or "401" in message
+    assert "API Key" in message
+    assert "模型供应商" in message
+
+
+def test_gateway_400_is_reported_as_upstream_flake() -> None:
+    """网关的 400「could not be processed」要说明是供应商侧抖动，而不是参数写错。"""
+    exc = _status_error(
+        openai.BadRequestError,
+        400,
+        {"message": "The request could not be processed. Please check the request parameters."},
+    )
+    message = describe_model_error(exc, _SPEC)
+
+    assert "上游" in message
+    assert "HTTP 400" in message
+    assert "稍后" in message, "要让用户知道这是可以重试的"
+
+
+def test_parameter_400_keeps_provider_detail() -> None:
+    """真正的参数错误要把供应商的原话带出来，否则没法排查。"""
+    exc = _status_error(openai.BadRequestError, 400, {"message": "model not found: test-model"})
+    message = describe_model_error(exc, _SPEC)
+
+    assert "model not found" in message
+    assert "检查" in message
+
+
+def test_server_error_is_retryable_sounding() -> None:
+    """5xx 是供应商那边的问题，别让用户去改自己的配置。"""
+    exc = _status_error(openai.InternalServerError, 503, {"message": "overloaded"})
+    message = describe_model_error(exc, _SPEC)
+
+    assert "服务端错误" in message
+    assert "稍后" in message
+
+
+def test_timeout_and_connection_are_distinguished() -> None:
+    """超时和连不上是两种问题，提示不能混成一句「失败」。"""
+    request = httpx.Request("POST", "http://example.invalid/v1/chat/completions")
+    timeout = describe_model_error(openai.APITimeoutError(request=request), _SPEC)
+    refused = describe_model_error(openai.APIConnectionError(request=request), _SPEC)
+
+    assert "超时" in timeout
+    assert "连不上" in refused or "连接失败" in refused
+    assert "example.invalid" in refused, "要指出连的是哪个地址"
+
+
+def test_bad_model_output_is_a_format_issue() -> None:
+    """模型回的不是 JSON，要说「格式不对」，不能算成网络问题。"""
+    message = describe_model_error(ValueError("优化结果里没有 JSON 对象"), _SPEC)
+
+    assert "格式" in message
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        _status_error(openai.AuthenticationError, 401, {"message": "bad"}),
+        _status_error(openai.BadRequestError, 400, {"message": "bad"}),
+    ],
+)
+def test_model_error_never_leaks_key(exc: Exception) -> None:
+    """错误提示一定会展示给用户，绝不能把密钥带出来。"""
+    assert "sk-should-never-appear" not in describe_model_error(exc, _SPEC)

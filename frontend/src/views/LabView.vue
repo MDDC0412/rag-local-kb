@@ -16,6 +16,7 @@ import { storeToRefs } from 'pinia'
 import { errorMessage } from '@/api/http'
 import { PRESET_PAIRS, labApi, type Overview, type PresetPair } from '@/api/lab'
 import { useLabStore } from '@/stores/lab'
+import { formatDuration } from '@/utils/format'
 import AnglePlot from '@/components/lab/AnglePlot.vue'
 import ChunkColumn from '@/components/lab/ChunkColumn.vue'
 import GlossaryCard from '@/components/lab/GlossaryCard.vue'
@@ -522,7 +523,7 @@ function rrfValues(terms: Array<{ value: number }>): string {
 
           <template v-if="retrieveResult">
             <p class="retrieve-note">
-              <span class="num">耗时 {{ retrieveResult.latency_ms }}ms</span>
+              <span class="num">耗时 {{ formatDuration(retrieveResult.latency_ms) }}</span>
               <span>{{ retrieveResult.note }}</span>
             </p>
 

@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
-from app.core.timeutil import as_utc, to_iso_z
+from app.core.timeutil import as_utc, format_elapsed, to_iso_z
 from app.schemas.chat import MessageOut
 from app.schemas.job import JobOut
 
@@ -119,3 +119,31 @@ def test_roundtrip_preserves_instant(hour: int) -> None:
     parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     assert parsed.tzinfo is not None
     assert parsed.astimezone(UTC).replace(tzinfo=None) == naive
+
+
+# --------------------------------------------------------------------------- #
+# 耗时展示
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(
+    ("ms", "expected"),
+    [
+        (0, "0ms"),
+        (980, "980ms"),
+        (999, "999ms"),
+        (1000, "1s"),  # 达到 1 秒就换单位，不再写 1000ms
+        (1234, "1.23s"),
+        (11024, "11.02s"),
+        (110243, "110.24s"),  # 110243ms 就是 110.243s，别把小数点放错位置
+        (10_000, "10s"),  # 末尾的 0 要抹掉，不显示 10.00s
+        (1050, "1.05s"),
+    ],
+)
+def test_format_elapsed_switches_unit_at_one_second(ms: int, expected: str) -> None:
+    """不足 1 秒用 ms，达到 1 秒用 s 且最多两位小数。"""
+    assert format_elapsed(ms) == expected
+
+
+def test_format_elapsed_handles_none_and_negative() -> None:
+    """脏数据不能炸，也不能显示负数。"""
+    assert format_elapsed(None) == "0ms"
+    assert format_elapsed(-5) == "0ms"

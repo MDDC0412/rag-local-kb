@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import PROVIDER_INVALID, AppError
 from app.core.logging import mask_secret
+from app.core.timeutil import format_elapsed
 from app.db.models import ProviderConfig
 from app.db.session import get_session
 from app.providers import base as provider_base
@@ -206,7 +207,7 @@ async def _run_probe(spec: ProviderSpec) -> ProviderTestOut:
     latency = int(result.get("latency_ms", 0))
 
     if spec.kind == "llm":
-        message = f"连接成功，发现 {result['model_count']} 个模型（{latency} ms）"
+        message = f"连接成功，发现 {result['model_count']} 个模型（{format_elapsed(latency)}）"
         if result.get("model_available") is False:
             message += f"；但当前模型 {spec.model} 不在列表中，请确认模型名"
         return ProviderTestOut(
@@ -224,12 +225,12 @@ async def _run_probe(spec: ProviderSpec) -> ProviderTestOut:
             ok=True,
             kind=spec.kind,
             latency_ms=latency,
-            message=f"连接成功，向量维度 {result['dim']}（{latency} ms）",
+            message=f"连接成功，向量维度 {result['dim']}（{format_elapsed(latency)}）",
             dim=result.get("dim"),
         )
 
     sanity = result.get("sanity_passed")
-    message = f"重排接口可用（{latency} ms）"
+    message = f"重排接口可用（{format_elapsed(latency)}）"
     if sanity is False:
         message += "；但相关性排序异常，请检查 protocol 是否选对"
     return ProviderTestOut(

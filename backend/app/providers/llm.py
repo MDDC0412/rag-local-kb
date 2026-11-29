@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import Any
 
@@ -17,8 +18,11 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_SYSTEM = "你是严谨的中文助手，请严格按用户的要求完成任务，不要输出要求之外的内容。"
 
+# 同样是 400，但属于「供应商上游临时拒绝」，不是我们参数写错
+_GATEWAY_REJECT_HINTS = ("upstream_error", "could not be processed", "bad gateway")
+
 # 网关「上游抖动」的典型特征：400 但带 upstream_error，或明确的限流/网关错误
-_TRANSIENT_HINTS = ("upstream_error", "could not be processed", "rate limit", "bad gateway")
+_TRANSIENT_HINTS = (*_GATEWAY_REJECT_HINTS, "rate limit")
 
 
 def build_chat_model(
@@ -95,3 +99,68 @@ def _looks_transient(exc: Exception) -> bool:
         return True
     status = getattr(exc, "status_code", None)
     return isinstance(status, int) and (status == 429 or status >= 500)
+
+
+def _error_body(exc: BaseException) -> str:
+    """从 OpenAI 风格异常里取服务端响应体摘要；取不到就退回 str(exc)。"""
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        message = body.get("message") or body.get("error") or body
+        text = message if isinstance(message, str) else json.dumps(message, ensure_ascii=False)
+    else:
+        response = getattr(exc, "response", None)
+        text = getattr(response, "text", "") or ""
+    return str(text or exc).strip().replace("\n", " ")[:200]
+
+
+def describe_model_error(exc: BaseException, spec: ProviderSpec | None = None) -> str:
+    """把一次模型调用失败翻译成「哪一环出错 + 下一步怎么办」的一句话。
+
+    为什么值得单独写：用户看到的不能是 ``Error code: 400 - The request could not
+    be processed``（谁知道这是网络、密钥还是供应商的锅），也不能全是
+    「服务暂时不可用」这种放之四海皆准的废话。这里按异常类型分成
+    超时 / 连不上 / 鉴权 / 限流 / 供应商拒绝 / 供应商 5xx / 格式不对 几类，
+    每类都写清是**谁**的问题、用户下一步该做什么。
+
+    只用于提示与日志，不改变控制流；不读取也不输出任何密钥。
+    """
+    who = f"「{spec.name}」" if spec is not None else "对话模型"
+    where = spec.base if spec is not None else ""
+
+    try:
+        import openai
+    except Exception:  # pragma: no cover - 依赖缺失时退回通用判断
+        openai = None  # type: ignore[assignment]
+
+    if openai is not None:
+        if isinstance(exc, openai.APITimeoutError):
+            return f"{who}请求超时：网络慢或供应商响应超时，请检查网络/代理后重试"
+        if isinstance(exc, openai.APIConnectionError):
+            return f"{who}连不上（{where or '服务地址'}）：请检查网络、代理与 Base URL 是否可达"
+        if isinstance(exc, (openai.AuthenticationError, openai.PermissionDeniedError)):
+            return (
+                f"{who}鉴权失败：API Key 无效、已过期或没有该模型权限，请到「模型供应商」重新填写"
+            )
+        if isinstance(exc, openai.RateLimitError):
+            return f"{who}被限流（额度用尽或请求过快）：稍后重试，或换一个模型"
+        if isinstance(exc, openai.APIStatusError):
+            code = getattr(exc, "status_code", None)
+            body = _error_body(exc)
+            if code in (400, 422):
+                if any(hint in body.lower() for hint in _GATEWAY_REJECT_HINTS):
+                    return (
+                        f"{who}的上游网关拒绝了这次请求（HTTP {code}，通常是供应商侧临时抖动）："
+                        "同一个问题稍后再试一次；连续失败请换一个对话模型"
+                    )
+                return f"{who}不接受这次请求（HTTP {code}）：{body}。请检查模型名与请求参数"
+            if isinstance(code, int) and code >= 500:
+                return f"{who}服务端错误（HTTP {code}）：供应商那边的问题，稍后重试"
+            return f"{who}返回 HTTP {code}：{body}"
+
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+        return f"{who}请求超时：网络慢或供应商响应超时，请检查网络/代理后重试"
+    if isinstance(exc, (ConnectionError, OSError)):
+        return f"{who}连接失败：{where or '服务地址'}不可达，请检查网络、代理与 Base URL"
+    if isinstance(exc, ValueError):
+        return f"{who}返回的内容不符合约定格式：{str(exc)[:120] or '空内容'}"
+    return f"{who}调用失败（{type(exc).__name__}）：{str(exc)[:160] or '无详细报错'}"

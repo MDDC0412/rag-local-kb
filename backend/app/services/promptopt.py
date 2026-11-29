@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import PromptTemplate
-from app.providers.llm import build_chat_model, invoke_prompt
+from app.providers.llm import build_chat_model, describe_model_error, invoke_prompt
 from app.providers.registry import resolve_spec
 
 logger = logging.getLogger(__name__)
@@ -94,5 +94,8 @@ async def optimize_question(
         content = await invoke_prompt(model, prompt)
         return _parse(content)
     except Exception as exc:
-        logger.warning("提问优化失败：%s", exc)
-        return question, "优化服务暂时不可用，已保留原问题"
+        # 以前这里只会返回「优化服务暂时不可用」，用户根本不知道是网络、
+        # 密钥还是供应商网关的锅。现在把具体环节写进提示里。
+        reason = describe_model_error(exc, spec)
+        logger.warning("提问优化失败：%s（原始异常：%s）", reason, exc)
+        return question, f"提问优化没成功：{reason}。已保留原问题，可以直接发送。"
