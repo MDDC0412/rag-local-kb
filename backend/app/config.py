@@ -48,6 +48,23 @@ class Settings(BaseSettings):
     retrieval_rrf_k: int = 60
     chat_context_token_budget: int = 3000
 
+    # 人机验证（Cloudflare Turnstile）：进站验证一次，发签名 cookie
+    turnstile_sitekey: str = "0x4AAAAAAGX2vEryaNDK0tTb"
+    # 空 = 不启用（本机开发默认）；配置后所有 /api 接口（健康检查与 gate 本身除外）都要先过验证
+    turnstile_secret: str = ""
+    # 逗号分隔的前端 hostname，siteverify 返回的 hostname 必须精确命中其中一个。
+    # 生产环境请去掉 localhost / 127.0.0.1。
+    turnstile_hostnames: str = "rag.honmoon.top,localhost,127.0.0.1"
+    # 验证通过后的有效期（秒），默认 12 小时
+    turnstile_gate_ttl: int = 43200
+
+    @property
+    def turnstile_host_list(self) -> list[str]:
+        """允许的前端 hostname 列表（小写、去空）。"""
+        return [
+            item.strip().lower() for item in self.turnstile_hostnames.split(",") if item.strip()
+        ]
+
     @property
     def data_dir(self) -> Path:
         """数据根目录（uploads / chroma / app.db / logs / .secret 都在其下）。

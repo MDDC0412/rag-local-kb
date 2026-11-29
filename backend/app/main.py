@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from app.api import chat as chat_api
 from app.api import chunk_samples as chunk_samples_api
 from app.api import documents as documents_api
+from app.api import gate as gate_api
 from app.api import jobs as jobs_api
 from app.api import lab as lab_api
 from app.api import prompts as prompts_api
@@ -44,6 +45,15 @@ async def lifespan(app: FastAPI):
     await queue.start()
 
     logger.info("就绪：http://%s:%s/docs", settings.app_host, settings.app_port)
+    if settings.turnstile_secret.strip():
+        logger.info(
+            "人机验证已启用：允许的域名 %s", ", ".join(settings.turnstile_host_list) or "（空）"
+        )
+    else:
+        logger.warning(
+            "人机验证未启用（TURNSTILE_SECRET 为空）：所有接口不做进站校验。"
+            "部署到公网前请配置 TURNSTILE_SECRET 与 TURNSTILE_HOSTNAMES。"
+        )
     try:
         yield
     finally:
@@ -120,11 +130,15 @@ async def health() -> dict[str, object]:
     }
 
 
-app.include_router(providers_api.router)
-app.include_router(documents_api.router)
-app.include_router(chunk_samples_api.router)
-app.include_router(chat_api.router)
-app.include_router(jobs_api.router)
-app.include_router(tags_api.router)
-app.include_router(prompts_api.router)
-app.include_router(lab_api.router)
+app.include_router(gate_api.router)
+# 其余全部接口都挂在 require_gate 之后：健康检查与 gate 本身保持开放，
+# 这样容器 healthcheck 和"还没验证的浏览器"都能拿到正常响应。
+_guard = [Depends(gate_api.require_gate)]
+app.include_router(providers_api.router, dependencies=_guard)
+app.include_router(documents_api.router, dependencies=_guard)
+app.include_router(chunk_samples_api.router, dependencies=_guard)
+app.include_router(chat_api.router, dependencies=_guard)
+app.include_router(jobs_api.router, dependencies=_guard)
+app.include_router(tags_api.router, dependencies=_guard)
+app.include_router(prompts_api.router, dependencies=_guard)
+app.include_router(lab_api.router, dependencies=_guard)

@@ -1,5 +1,7 @@
 /** 统一请求封装：把后端的 {error:{code,message}} 转成可读异常，组件不直接 fetch。 */
 
+import { emitGateRequired } from './gateBus'
+
 export class ApiError extends Error {
   code: string
   detail: unknown
@@ -37,6 +39,8 @@ async function request<T>(method: string, path: string, body?: Body): Promise<T>
 
   if (!resp.ok) {
     const err = (payload as { error?: { code?: string; message?: string; detail?: unknown } })?.error
+    // 会话过期：广播给 App.vue 重新弹验证页，同时照常把错误抛给调用方
+    if (err?.code === 'GATE_REQUIRED') emitGateRequired()
     throw new ApiError(
       err?.code ?? `HTTP_${resp.status}`,
       err?.message ?? `请求失败（HTTP ${resp.status}）`,

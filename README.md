@@ -246,6 +246,24 @@ docker compose up -d
 |---|---|
 | `APP_PUBLIC_ORIGIN` | 实际访问地址，用于跨域白名单 |
 | `DEV_LLM_*` / `DEV_EMBED_*` / `DEV_RERANK_*` | 首次启动写入数据库的模型供应商配置 |
+| `TURNSTILE_SITEKEY` | Turnstile 站点 key（公开），默认已填 |
+| `TURNSTILE_SECRET` | Turnstile 密钥；**留空则不启用进站验证**，部署到公网前必须填 |
+| `TURNSTILE_HOSTNAMES` | 允许的前端 hostname，逗号分隔；只写域名，不带协议/端口 |
+| `TURNSTILE_GATE_TTL` | 验证通过后的有效期（秒），默认 43200（12 小时） |
+
+### 进站人机验证（Turnstile）
+
+配置了 `TURNSTILE_SECRET` 后，除 `/api/health` 与 `/api/gate/*` 外的所有接口都要求
+先通过 Cloudflare Turnstile 验证一次；通过后服务端下发 HttpOnly 签名 cookie，
+默认 12 小时内免验证。未配置密钥时 gate 不启用（本机开发默认），启动日志会打印
+WARNING 提醒。
+
+- 前端 `TURNSTILE_HOSTNAMES` 只接受**域名**，IP 地址、协议、端口都不合法；
+  部署后请用已登记的域名访问（例如 `https://rag.honmoon.top`）。
+- 本地调试需要把 `localhost` 与 `127.0.0.1` 加进 widget 的 Hostname Management，
+  同时保留在本地 `.env` 的 `TURNSTILE_HOSTNAMES` 里；生产环境应去掉这两项。
+- 后端要能直连 `challenges.cloudflare.com`；若服务器出网需要代理，把
+  `APP_HTTP_PROXY` 改成代理地址（当前 compose 里是 `direct`）。
 
 ### 本地构建
 

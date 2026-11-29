@@ -1,5 +1,6 @@
 /** 对话与 SSE 流式解析。 */
 
+import { emitGateRequired } from './gateBus'
 import { http } from './http'
 
 export interface Citation {
@@ -198,7 +199,21 @@ export async function streamChat(
   }
 
   if (!resp.ok || !resp.body) {
-    handlers.onError?.(`请求失败（HTTP ${resp.status}）`)
+    // 流式接口失败时后端返回的是普通 JSON 错误体，不是 SSE；解析出来才看得懂原因
+    let message = `请求失败（HTTP ${resp.status}）`
+    let code = ''
+    if (resp.body) {
+      try {
+        const text = await resp.text()
+        const payload = JSON.parse(text) as { error?: { code?: string; message?: string } }
+        code = payload.error?.code ?? ''
+        message = payload.error?.message ?? message
+      } catch {
+        /* 不是 JSON 就用兜底文案 */
+      }
+    }
+    if (code === 'GATE_REQUIRED') emitGateRequired()
+    handlers.onError?.(message)
     return
   }
 

@@ -30,6 +30,12 @@ services:
       # 容器内无代理，显式直连，避免上游代理吞掉请求
       APP_HTTP_PROXY: direct
       APP_CORS_ORIGINS: ${APP_PUBLIC_ORIGIN:-http://127.0.0.1:8080},http://localhost:8080
+      # 进站人机验证：SECRET 留空 = 不启用；启用后所有 /api 接口先过验证
+      TURNSTILE_SITEKEY: ${TURNSTILE_SITEKEY:-0x4AAAAAAGX2vEryaNDK0tTb}
+      TURNSTILE_SECRET: ${TURNSTILE_SECRET:-}
+      # 只写域名，不带协议/端口；生产环境不要包含 localhost / 127.0.0.1
+      TURNSTILE_HOSTNAMES: ${TURNSTILE_HOSTNAMES:-rag.honmoon.top}
+      TURNSTILE_GATE_TTL: ${TURNSTILE_GATE_TTL:-43200}
     volumes:
       - ./data:/data
     healthcheck:

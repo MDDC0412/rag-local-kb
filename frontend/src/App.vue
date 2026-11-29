@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import { gateApi } from '@/api/gate'
+import { onGateRequired } from '@/api/gateBus'
+import TurnstileGate from '@/components/TurnstileGate.vue'
 import { useChatStore } from '@/stores/chat'
 import { useJobsStore } from '@/stores/jobs'
 import { useUiStore } from '@/stores/ui'
@@ -11,6 +14,55 @@ const route = useRoute()
 const chat = useChatStore()
 // 后台任务（入库/重建/打标签）也在 store 里跑：顶栏提示有几个在跑
 const jobs = useJobsStore()
+
+// ------------------------------------------------------------------ //
+// 进站人机验证
+// ------------------------------------------------------------------ //
+// 验证通过前不渲染 shell：否则各页面挂载即发请求，会先撞一串 403，
+// 用户看到的是"满屏报错"而不是验证页。
+const gateChecked = ref(false)
+const gateEnabled = ref(false)
+const gatePassed = ref(true)
+const gateSitekey = ref('')
+const gateError = ref('')
+const gateKey = ref(0)
+let offGateRequired: (() => void) | null = null
+
+/** 问后端：要不要验证、这个浏览器过了没。后端不可达时不拦，交给页面报错。 */
+async function refreshGate(): Promise<void> {
+  try {
+    const data = await gateApi.status()
+    gateEnabled.value = data.enabled
+    gatePassed.value = !data.enabled || data.verified
+    gateSitekey.value = data.sitekey
+    gateError.value = data.error
+  } catch {
+    gateEnabled.value = false
+    gatePassed.value = true
+  } finally {
+    gateChecked.value = true
+  }
+}
+
+/** 会话过期（12 小时）后任意接口返回 GATE_REQUIRED：重新弹验证页。 */
+function onGateExpired(): void {
+  gatePassed.value = false
+  void refreshGate()
+}
+
+async function retryGate(): Promise<void> {
+  await refreshGate()
+  gateKey.value += 1
+}
+
+onMounted(() => {
+  void refreshGate()
+  offGateRequired = onGateRequired(onGateExpired)
+})
+
+onBeforeUnmount(() => {
+  offGateRequired?.()
+})
 
 const nav = [
   { to: '/', title: '总览' },
@@ -26,7 +78,18 @@ const currentTitle = computed(() => (route.meta.title as string) ?? '')
 </script>
 
 <template>
-  <div class="shell">
+  <TurnstileGate
+    v-if="gateChecked && gateEnabled && !gatePassed"
+    :key="gateKey"
+    :sitekey="gateSitekey"
+    :error="gateError"
+    @verified="gatePassed = true"
+    @retry="retryGate"
+  />
+
+  <div v-else-if="!gateChecked" class="boot">正在检查访问状态…</div>
+
+  <div v-else class="shell">
     <aside class="rail">
       <RouterLink to="/" class="brand">
         <span class="brand-mark">
@@ -79,6 +142,16 @@ const currentTitle = computed(() => (route.meta.title as string) ?? '')
 </template>
 
 <style scoped>
+/* gate 状态查询期间的一行占位，避免白屏 */
+.boot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100vh;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
 .shell {
   display: grid;
   grid-template-columns: var(--rail-w) 1fr;
